@@ -87,6 +87,13 @@ publishing {
             name.set("typst-java")
             description.set("Java 8+ JNI bindings for Typst PDF, PNG and SVG rendering")
             url.set("https://github.com/lihongjie0209/typst-java")
+            licenses {
+                license {
+                    name.set("MIT License")
+                    url.set("https://opensource.org/license/mit")
+                    distribution.set("repo")
+                }
+            }
             developers {
                 developer {
                     id.set("lihongjie0209")

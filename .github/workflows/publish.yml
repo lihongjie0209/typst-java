@@ -6,14 +6,10 @@ on:
         required: true
         type: string
         description: Exact release version from build.gradle.kts
-      license:
-        description: License approved by the copyright holder for this Maven release
-        type: choice
-        required: true
-        options:
-          - Select a license
-          - MIT
-          - Apache-2.0
+      signatures:
+        description: JSON of detached public signatures generated locally with central.py sign
+        type: string
+        required: false
       mode:
         description: Check only, validate in Central Portal, or publish permanently
         required: true
@@ -56,15 +52,12 @@ jobs:
       - name: Check coordinates and binaries
         env:
           VERSION: ${{ inputs.version }}
-          MODE: ${{ inputs.mode }}
-          RELEASE_LICENSE: ${{ inputs.license }}
         run: python3 .github/scripts/central.py prepare
-      - name: Sign verified files
+      - name: Verify local signatures against the release key and assemble bundle
         if: inputs.mode != 'check'
         env:
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-        run: python3 .github/scripts/central.py sign
+          SIGNATURES: ${{ inputs.signatures }}
+        run: python3 .github/scripts/central.py bundle
       - name: Upload and monitor Central deployment
         if: inputs.mode != 'check'
         env:

@@ -8,3 +8,4 @@ artifacts/
 central-staging/
 bundle.zip
 __pycache__/
+signatures.json

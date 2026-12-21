@@ -24,7 +24,7 @@ dependencies {
 }
 ```
 
-也可以直接使用 `build/libs/typst-java-1.0.0.jar` 和 `build/libs/typst-java-1.0.0-<平台>.jar`。每次原生构建只生成当前目标平台的库。本项目未发布到 Maven Central。
+也可以直接使用 `build/libs/typst-java-1.0.0.jar` 和 `build/libs/typst-java-1.0.0-<平台>.jar`。每次原生构建只生成当前目标平台的库。Maven Central 正式发布后，使用方可将 mavenLocal() 换为 mavenCentral()。
 
 | JVM 平台 | classifier |
 | --- | --- |
@@ -150,4 +150,21 @@ byte[] bytes = engine.compilePdf(request).bytes();
 | validate | 对文件进行 GPG 签名并提交至 Central Portal，等待人工发布 |
 | publish | 提交至 Central Portal，通过校验后自动发布，等待 PUBLISHED |
 
-真实上传时选择版权人批准的许可证。签名使用 maven-central 环境中的 SIGNING_KEY 和 SIGNING_PASSWORD，上传使用 CENTRAL_USERNAME 和 CENTRAL_PASSWORD。公钥需可从 Central 支持的公钥服务器获取。已经通过 validate 的部署可在 Portal 内发布。避免重复提交，正式发布的版本无法覆盖。
+发布由维护者在本机签名，GitHub 只接收公开的分离签名。私钥不离开本机。发布任务从 Ubuntu 公钥服务器下载公钥，对照项目指定的指纹验签，再使用 maven-central 环境中的 CENTRAL_USERNAME 和 CENTRAL_PASSWORD 上传。已经通过 validate 的部署可在 Portal 内发布。避免重复提交，正式发布的版本无法覆盖。
+
+在干净的 main 检出目录中运行以下命令，需要 GitHub CLI、Python 3.11+ 和本机 GPG 签名密钥。
+
+```sh
+export VERSION=1.0.0
+run=$(gh run list --workflow ci.yml --branch main --event push --commit "$(git rev-parse HEAD)" --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run download "$run" --pattern 'typst-java-*' --dir artifacts
+python3 .github/scripts/central.py prepare
+python3 .github/scripts/central.py sign
+gh workflow run publish.yml --ref main -f version="$VERSION" -f mode=validate -F signatures=@signatures.json
+```
+
+若需验证成功后直接发布，首次触发时使用 `mode=publish`。发布前请审查 CI 产物，并确认版本号未占用。
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE)。随附的字体与第三方软件遵循各自的许可证。

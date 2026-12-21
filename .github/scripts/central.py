@@ -41,25 +41,10 @@ def prepare():
     tree = ElementTree.parse(pom)
     for name, expected in [("groupId", "cn.lihongjie"), ("artifactId", "typst-java"), ("version", version)]:
         require(tree.findtext("{*}" + name) == expected, f"Unexpected {name}")
-    licenses = {
-        "MIT": ("MIT License", "https://opensource.org/license/mit"),
-        "Apache-2.0": ("Apache License, Version 2.0", "https://www.apache.org/licenses/LICENSE-2.0.txt"),
-    }
-    selected = os.environ["RELEASE_LICENSE"]
-    check_only = os.environ.get("MODE") == "check"
-    require(check_only or selected in licenses, "Select the approved release license")
+    require(tree.findtext("{*}licenses/{*}license/{*}name") == "MIT License", "Missing MIT license")
     for field in ("developers/{*}developer/{*}name", "scm/{*}url"):
         require(tree.findtext("{*}" + field), f"Missing {field}")
-    require(tree.find("{*}licenses") is None, "Unexpected existing license metadata")
-    license_xml = ""
-    if not check_only:
-        name, url = licenses[selected]
-        license_xml = (f"<licenses><license><name>{name}</name><url>{url}</url>"
-                       "<distribution>repo</distribution></license></licenses>")
-    # Preserve Gradle's metadata marker in the generated POM.
-    content = pom.read_text().replace("</project>", license_xml + "\n</project>")
-    ElementTree.fromstring(content)
-    (dest / f"{base}.pom").write_text(content)
+    shutil.copyfile(pom, dest / f"{base}.pom")
     module = primary / "publications/sdk/module.json"
     metadata = json.loads(module.read_text())
     component = metadata["component"]
@@ -85,28 +70,49 @@ def prepare():
     print(f"Checked {len(list(dest.iterdir()))} files for cn.lihongjie:typst-java:{version}")
 
 
-def sign():
-    key = os.environ.pop("SIGNING_KEY")
-    password = os.environ.pop("SIGNING_PASSWORD")
-    require(key and password, "Missing signing credentials")
+FINGERPRINT = "D1DA65A89D72B65F80CB81114EF309596E5701D7"
+
+
+def artifacts():
     files = sorted(f for f in ROOT.rglob("*") if f.is_file())
     require(len(files) == 9, "Expected exactly nine unsigned artifacts")
-    with tempfile.TemporaryDirectory() as home, ZipFile(BUNDLE, "x") as bundle:
+    return files
+
+
+def sign():
+    # Run locally. Only detached public signatures are passed to the workflow.
+    signatures = {}
+    for file in artifacts():
+        signatures[file.name] = subprocess.check_output(
+            ["gpg", "--local-user", FINGERPRINT, "--armor", "--output", "-",
+             "--detach-sign", str(file)], text=True)
+    Path("signatures.json").write_text(json.dumps(signatures))
+
+
+def bundle():
+    signatures = json.loads(os.environ.pop("SIGNATURES"))
+    files = artifacts()
+    require(set(signatures) == {f.name for f in files}, "Signature list does not match artifacts")
+    with tempfile.TemporaryDirectory() as home, ZipFile(BUNDLE, "x") as archive:
         gpg = ["gpg", "--homedir", home, "--batch", "--no-tty"]
-        subprocess.run(gpg + ["--import"], input=key.encode(), check=True)
+        public_key = subprocess.check_output([
+            "curl", "-fsS", "--retry", "3", "--max-time", "30",
+            "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x" + FINGERPRINT])
+        subprocess.run(gpg + ["--import"], input=public_key, check=True)
         for file in files:
-            subprocess.run(gpg + ["--pinentry-mode", "loopback", "--passphrase-fd", "0",
-                                  "--armor", "--detach-sign", str(file)],
-                           input=password.encode(), check=True)
-            signature = Path(str(file) + ".asc")
-            subprocess.run(gpg + ["--verify", str(signature), str(file)], check=True)
+            signature = signatures[file.name].encode()
+            status = subprocess.check_output(
+                gpg + ["--status-fd", "1", "--verify", "-", str(file)], input=signature)
+            valid = [line.split() for line in status.decode().splitlines()
+                     if line.startswith("[GNUPG:] VALIDSIG ")]
+            require(len(valid) == 1 and valid[0][-1] == FINGERPRINT, f"Wrong signer for {file}")
             name = file.relative_to(ROOT).as_posix()
-            bundle.write(file, name)
-            bundle.write(signature, name + ".asc")
+            archive.write(file, name)
+            archive.writestr(name + ".asc", signature)
             for algorithm in ("md5", "sha1", "sha256", "sha512"):
                 with file.open("rb") as stream:
                     digest = hashlib.file_digest(stream, algorithm).hexdigest()
-                bundle.writestr(name + "." + algorithm, digest)
+                archive.writestr(name + "." + algorithm, digest)
 
 
 def upload():
@@ -141,4 +147,4 @@ def upload():
 
 
 if __name__ == "__main__":
-    {"prepare": prepare, "sign": sign, "upload": upload}[sys.argv[1]]()
+    {"prepare": prepare, "sign": sign, "bundle": bundle, "upload": upload}[sys.argv[1]]()
