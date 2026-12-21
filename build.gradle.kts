@@ -75,11 +75,31 @@ val nativeJar by tasks.registering(Jar::class) {
     from(staging) { into("native/$platform") }
     from("native/notices") { into("META-INF/licenses") }
 }
+tasks.withType<Jar>().configureEach {
+    from("LICENSE") { into("META-INF") }
+}
 tasks.assemble { dependsOn(nativeJar) }
 publishing {
     publications.create<MavenPublication>("sdk") {
         from(components["java"])
         artifact(nativeJar)
+        pom {
+            name.set("typst-java")
+            description.set("Java 8+ JNI bindings for Typst PDF, PNG and SVG rendering")
+            url.set("https://github.com/lihongjie0209/typst-java")
+            developers {
+                developer {
+                    id.set("lihongjie0209")
+                    name.set("lihongjie0209")
+                    url.set("https://github.com/lihongjie0209")
+                }
+            }
+            scm {
+                url.set("https://github.com/lihongjie0209/typst-java")
+                connection.set("scm:git:https://github.com/lihongjie0209/typst-java.git")
+                developerConnection.set("scm:git:ssh://git@github.com/lihongjie0209/typst-java.git")
+            }
+        }
     }
 }
 val rustTest by tasks.registering(Exec::class) {

@@ -1,0 +1,74 @@
+name: Publish to Maven Central
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        required: true
+        type: string
+        description: Exact release version from build.gradle.kts
+      license:
+        description: License approved by the copyright holder for this Maven release
+        type: choice
+        required: true
+        options:
+          - Select a license
+          - MIT
+          - Apache-2.0
+      mode:
+        description: Check only, validate in Central Portal, or publish permanently
+        required: true
+        type: choice
+        default: check
+        options: [check, validate, publish]
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: central-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: maven-central
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Require successful push CI on the exact main commit
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" \
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          test -n "$run" || { echo "No successful build for $GITHUB_SHA"; exit 1; }
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run }}
+          pattern: typst-java-*
+          path: artifacts
+      - name: Check coordinates and binaries
+        env:
+          VERSION: ${{ inputs.version }}
+          MODE: ${{ inputs.mode }}
+          RELEASE_LICENSE: ${{ inputs.license }}
+        run: python3 .github/scripts/central.py prepare
+      - name: Sign verified files
+        if: inputs.mode != 'check'
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: python3 .github/scripts/central.py sign
+      - name: Upload and monitor Central deployment
+        if: inputs.mode != 'check'
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          PUBLISH: ${{ inputs.mode == 'publish' }}
+        run: python3 .github/scripts/central.py upload

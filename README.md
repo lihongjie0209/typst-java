@@ -137,3 +137,17 @@ byte[] bytes = engine.compilePdf(request).bytes();
 - 内置字体的上游许可和声明随平台 JAR 一同提供，位于 META-INF/licenses/typst-assets。额外字体由使用方提供。
 
 更多实现细节见 [DESIGN.md](DESIGN.md)。
+
+## GitHub Actions 发布
+
+[CI](https://github.com/lihongjie0209/typst-java/actions/workflows/ci.yml) 在推送 main 和提交 PR 时验证四个平台。x64 运行器还会在 Java 8 下重复运行测试。
+
+[发布工作流](https://github.com/lihongjie0209/typst-java/actions/workflows/publish.yml) 仅允许从 main 手动触发。输入与 Gradle 一致的版本号。工作流只接受同一提交上成功的 push CI，检查 API、源码、Javadoc、四个原生 JAR、POM 和 Gradle 模块元数据。
+
+| 模式 | 行为 |
+| --- | --- |
+| check | 校验产物和版本，不读取签名密钥，不上传 |
+| validate | 对文件进行 GPG 签名并提交至 Central Portal，等待人工发布 |
+| publish | 提交至 Central Portal，通过校验后自动发布，等待 PUBLISHED |
+
+真实上传时选择版权人批准的许可证。签名使用 maven-central 环境中的 SIGNING_KEY 和 SIGNING_PASSWORD，上传使用 CENTRAL_USERNAME 和 CENTRAL_PASSWORD。公钥需可从 Central 支持的公钥服务器获取。已经通过 validate 的部署可在 Portal 内发布。避免重复提交，正式发布的版本无法覆盖。

@@ -4,3 +4,7 @@ target/
 .idea/
 *.iml
 hs_err_pid*
+artifacts/
+central-staging/
+bundle.zip
+__pycache__/
