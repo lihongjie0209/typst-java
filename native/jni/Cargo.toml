@@ -1,0 +1,11 @@
+[package]
+name = "typst-java"
+version = "1.0.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+typst-java-core = { path = "../core" }
+jni = "0.22"

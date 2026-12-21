@@ -1,0 +1,14 @@
+[package]
+name = "typst-java-core"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+typst = "=0.15.1"
+typst-pdf = "=0.15.1"
+typst-svg = "=0.15.1"
+typst-render = "=0.15.1"
+typst-assets = { version = "0.15", features = ["fonts"] }
+chrono = "0.4"
+comemo = "0.5"
+typst-layout = "=0.15.1"
