@@ -11,7 +11,7 @@ use std::{
         atomic::{AtomicI64, Ordering},
     },
 };
-use typst_java_core::{Diagnostic, Engine, File, Format};
+use typst_java_core::{Diagnostic, Document, Engine, File};
 
 type Rows<'a> = JObjectArray<'a, JByteArray<'a>>;
 static ENGINES: LazyLock<Mutex<HashMap<i64, Arc<Engine>>>> = LazyLock::new(Default::default);
@@ -67,9 +67,55 @@ fn metadata(diagnostics: &[Diagnostic]) -> Vec<u8> {
     out
 }
 
+static DOCUMENTS: LazyLock<Mutex<HashMap<i64, Arc<Document>>>> = LazyLock::new(Default::default);
+
+fn engine(env: &mut Env, id: i64) -> Result<Arc<Engine>> {
+    let value = ENGINES.lock().unwrap().get(&id).cloned();
+    value.ok_or_else(|| reject(env, "java/lang/IllegalStateException", "Engine closed"))
+}
+fn document(env: &mut Env, id: i64) -> Result<Arc<Document>> {
+    let value = DOCUMENTS.lock().unwrap().get(&id).cloned();
+    value.ok_or_else(|| reject(env, "java/lang/IllegalStateException", "Document closed"))
+}
+fn files(env: &mut Env, packages: Rows, paths: Rows, contents: Rows) -> Result<Vec<File>> {
+    let count = paths.len(env)?;
+    if packages.len(env)? != count || contents.len(env)? != count {
+        return Err(invalid(env, "File array length mismatch"));
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let package = row(env, &packages, i)?;
+        let path = row(env, &paths, i)?;
+        out.push(File::new(
+            text(env, package)?,
+            text(env, path)?,
+            row(env, &contents, i)?,
+        ));
+    }
+    Ok(out)
+}
+
+fn strings(env: &mut Env, values: &Rows) -> Result<Vec<String>> {
+    (0..values.len(env)?)
+        .map(|i| {
+            let bytes = row(env, values, i)?;
+            text(env, bytes)
+        })
+        .collect()
+}
+fn output(env: &mut Env, values: Vec<Vec<u8>>) -> Result<jobjectArray> {
+    let rows = Rows::new(env, values.len(), JByteArray::null())?;
+    for (i, data) in values.into_iter().enumerate() {
+        let array = env.byte_array_from_slice(&data)?;
+        rows.set_element(env, i, &array)?;
+        env.delete_local_ref(array);
+    }
+    Ok(rows.into_raw())
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_typstjava_NativeBridge_abiVersion(_: EnvUnowned, _: JClass) -> i32 {
-    1
+    3
 }
 
 #[unsafe(no_mangle)]
@@ -77,14 +123,28 @@ pub extern "system" fn Java_io_typstjava_NativeBridge_create(
     mut raw: EnvUnowned,
     _: JClass,
     fonts: Rows,
+    aliases: Rows,
+    limit: i32,
+    defaults: Rows,
+    packages: Rows,
+    paths: Rows,
+    contents: Rows,
 ) -> i64 {
     raw.with_env(|env| -> Result<_> {
         let data = (0..fonts.len(env)?)
             .map(|i| row(env, &fonts, i))
             .collect::<Result<_>>()?;
-        let engine = Engine::new(data).map_err(|e| invalid(env, &e))?;
+        let limit = usize::try_from(limit).map_err(|_| invalid(env, "Negative cache limit"))?;
+        let engine = Engine::configured(
+            data,
+            strings(env, &aliases)?,
+            limit,
+            strings(env, &defaults)?,
+            files(env, packages, paths, contents)?,
+        )
+        .map_err(|e| invalid(env, &e))?;
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        ENGINES.lock().unwrap().insert(id, Arc::new(engine));
+        ENGINES.lock().unwrap().insert(id, engine);
         Ok(id)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
@@ -98,61 +158,185 @@ pub extern "system" fn Java_io_typstjava_NativeBridge_destroy(
 ) {
     raw.with_env(|_| -> Result<()> {
         let removed = ENGINES.lock().unwrap().remove(&id);
-        drop(removed);
+        let doc = DOCUMENTS.lock().unwrap().remove(&id);
+        drop((removed, doc));
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_typstjava_NativeBridge_compile(
+pub extern "system" fn Java_io_typstjava_NativeBridge_layout(
     mut raw: EnvUnowned,
     _: JClass,
     id: i64,
-    kind: i32,
     entry: JByteArray,
     packages: Rows,
     paths: Rows,
     contents: Rows,
+    inputs: JByteArray,
+    project: bool,
 ) -> jobjectArray {
     raw.with_env(|env| -> Result<_> {
-        let engine = ENGINES.lock().unwrap().get(&id).cloned();
-        let engine = engine
-            .ok_or_else(|| reject(env, "java/lang/IllegalStateException", "Engine closed"))?;
-        let format = match kind {
-            0 => Format::Pdf,
-            1 => Format::Png,
-            2 => Format::Svg,
-            _ => return Err(invalid(env, "Invalid format")),
-        };
-        let count = paths.len(env)?;
-        if packages.len(env)? != count || contents.len(env)? != count {
-            return Err(invalid(env, "File array length mismatch"));
-        }
+        let engine = engine(env, id)?;
         let entry = text(env, env.convert_byte_array(&entry)?)?;
-        let mut files = Vec::with_capacity(count);
-        for i in 0..count {
-            let package = row(env, &packages, i)?;
-            let path = row(env, &paths, i)?;
-            files.push(File {
-                package: text(env, package)?,
-                path: text(env, path)?,
-                data: row(env, &contents, i)?,
-            });
-        }
-        let result = engine
-            .compile(&entry, files, format)
+        let files = files(env, packages, paths, contents)?;
+        let (doc, diagnostics) = engine
+            .layout(&entry, files, &env.convert_byte_array(&inputs)?, project)
             .map_err(|s| invalid(env, &s))?;
-        let rows = Rows::new(env, result.artifacts.len() + 1, JByteArray::null())?;
-        for (i, data) in std::iter::once(metadata(&result.diagnostics))
-            .chain(result.artifacts)
-            .enumerate()
-        {
-            let array = env.byte_array_from_slice(&data)?;
-            rows.set_element(env, i, &array)?;
-            env.delete_local_ref(array);
+        let mut rows = vec![metadata(&diagnostics)];
+        if let Some(doc) = doc {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            rows.push(doc.describe(id));
+            let result = output(env, rows)?;
+            DOCUMENTS.lock().unwrap().insert(id, Arc::new(doc));
+            Ok(result)
+        } else {
+            output(env, rows)
         }
-        Ok(rows.into_raw())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_typstjava_NativeBridge_export(
+    mut raw: EnvUnowned,
+    _: JClass,
+    id: i64,
+    kind: i32,
+    start: i32,
+    end: i32,
+    dpi: i32,
+    options: Rows,
+) -> jobjectArray {
+    raw.with_env(|env| -> Result<_> {
+        let doc = document(env, id)?;
+        let result = doc
+            .export(
+                kind,
+                start as usize,
+                end as usize,
+                dpi,
+                &strings(env, &options)?,
+            )
+            .map_err(|s| invalid(env, &s))?;
+        let mut rows = result.artifacts;
+        rows.insert(0, metadata(&result.diagnostics));
+        output(env, rows)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_typstjava_NativeBridge_query(
+    mut raw: EnvUnowned,
+    _: JClass,
+    id: i64,
+    selector: JByteArray,
+) -> jobjectArray {
+    raw.with_env(|env| -> Result<_> {
+        let doc = document(env, id)?;
+        let query = text(env, env.convert_byte_array(&selector)?)?;
+        let rows = if query.is_empty() {
+            doc.headings()
+        } else {
+            vec![doc.query(&query).map_err(|e| invalid(env, &e))?]
+        };
+        output(env, rows)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_typstjava_NativeBridge_fonts(
+    mut raw: EnvUnowned,
+    _: JClass,
+    id: i64,
+) -> jobjectArray {
+    raw.with_env(|env| -> Result<_> {
+        let rows = engine(env, id)?.families();
+        output(env, rows)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_typstjava_NativeBridge_cache(
+    mut raw: EnvUnowned,
+    _: JClass,
+    id: i64,
+    clear: bool,
+) -> jni::sys::jbyteArray {
+    raw.with_env(|env| -> Result<_> {
+        let engine = engine(env, id)?;
+        if clear {
+            engine.clear()
+        }
+        let mut data = engine.cache.stats();
+        for size in engine.retained_bytes() {
+            data.extend(size.to_be_bytes());
+        }
+        Ok(env.byte_array_from_slice(&data)?.into_raw())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_typstjava_NativeBridge_unpack(
+    mut raw: EnvUnowned,
+    _: JClass,
+    data: JByteArray,
+) -> jobjectArray {
+    raw.with_env(|env| -> Result<_> {
+        let rows = typst_java_core::unpack(&env.convert_byte_array(&data)?)
+            .map_err(|e| invalid(env, &e))?;
+        output(env, rows)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_typstjava_NativeBridge_check(
+    mut raw: EnvUnowned,
+    _: JClass,
+    id: i64,
+    entry: JByteArray,
+    data: JByteArray,
+) -> jobjectArray {
+    raw.with_env(|env| -> Result<_> {
+        let name = text(env, env.convert_byte_array(&entry)?)?;
+        let diagnostics = engine(env, id)?
+            .check(&name, env.convert_byte_array(&data)?)
+            .map_err(|e| invalid(env, &e))?;
+        output(env, vec![metadata(&diagnostics), vec![]])
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_typstjava_NativeBridge_dependencies(
+    mut raw: EnvUnowned,
+    _: JClass,
+    id: i64,
+) -> jobjectArray {
+    raw.with_env(|env| -> Result<_> {
+        let rows = document(env, id)?.dependencies();
+        output(env, rows)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_typstjava_NativeBridge_coverage(
+    mut raw: EnvUnowned,
+    _: JClass,
+    id: i64,
+    name: JByteArray,
+) -> jni::sys::jbyteArray {
+    raw.with_env(|env| -> Result<_> {
+        let name = text(env, env.convert_byte_array(&name)?)?;
+        let bits = engine(env, id)?
+            .coverage(&name)
+            .map_err(|e| invalid(env, &e))?;
+        Ok(env.byte_array_from_slice(&bits)?.into_raw())
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }

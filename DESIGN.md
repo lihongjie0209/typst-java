@@ -1,6 +1,6 @@
-# typst-java 1.0.0 设计
+# typst-java 1.7.0 设计
 
-面向 Java 8+ 的嵌入式 Typst 编译库。首版优先支持可信模板生成 PDF，适合报表、合同和批量文档。调用方只需 Java 8 或更新版本的运行环境和匹配平台的依赖，无需安装 Typst CLI 或 Rust。开发本地库时需要 Rust 工具链。
+面向 Java 8+ 的嵌入式 Typst 编译库。支持可信模板生成 PDF，适合报表、合同和批量文档。调用方只需 Java 8 或更新版本的运行环境和匹配平台的依赖，无需安装 Typst CLI 或 Rust。开发本地库时需要 Rust 工具链。
 
 ## Java 使用方式
 
@@ -50,43 +50,44 @@ try (TypstEngine engine = TypstEngine.builder()
 | 目录 | 职责 |
 | --- | --- |
 | src/main/java/ | Gradle Kotlin DSL 构建，用 JDK 21 设置 --release 8，公开 API、参数校验、加载器和内部 NativeBridge |
-| native/core/ | 纯 Rust 编译逻辑、字体、内存 World、诊断转换和 PDF 导出 |
+| native/core/ | 纯 Rust 编译逻辑、字体、内存 World、诊断转换、查询和多格式导出 |
 | native/jni/ | Rust cdylib，负责 JNI 类型转换、句柄表和异常边界 |
 | src/test/java/ | Java 单元测试、从成品 JAR 运行的跨版本集成测试及基准 |
 
-Rust workspace 提交 Cargo.lock。首版按 Typst 0.15.1 对齐 typst、typst-pdf 和 typst-assets，JNI 使用 jni 0.22 系列。升级时先跑排版回归和兼容性测试。Java 无需预览特性。
+Rust workspace 提交 Cargo.lock。按 Typst 0.15.1 对齐 typst、typst-pdf 和 typst-assets，JNI 使用 jni 0.22 系列。升级时先跑排版回归和兼容性测试。Java 无需预览特性。
 
-每次编译只进入一次 JNI。内部类的签名如下。
+### JNI ABI 3
 
-```java
-final class NativeBridge {
-    static native int abiVersion();
-    static native long create(byte[][] fonts);
-    static native byte[][] compile(long handle, int format, byte[] entryUtf8,
-        byte[][] packages, byte[][] pathsUtf8, byte[][] contents);
-    static native void destroy(long handle);
-}
-```
+- create 注册字体、别名、默认字体序列、项目资源和缓存容量，返回引擎 ID。fonts 列出可用字体，cache 读取或清除缓存。
+- layout 接收入口、包名、虚拟路径、文件内容和类型化输入。输入采用大端字节序与标准 UTF-8，类型标签由 InputEncoder 和 inputs.rs 共同定义。字典和数组递归解码，限制深度为 64。Java 端拒绝对象环，原生端检查截断和尾部数据。
+- layout 成功返回诊断和文档描述。描述包含 64 位 ID 和每页宽高两个双精度数。export 返回诊断和 PDF 字节或逐页图像。诊断字符串带四字节长度前缀，位置为四字节整数。发生编译错误时只返回诊断。
+- query 从已排版的文档读取标题或选择器结果。destroy 释放引擎或文档。unpack 将已校验的归档解压为内存中的路径和内容对。
 
-NativeResult 解码 JNI 返回的二维字节数组。第 0 行是诊断，后续每行存放一份 PDF 或一页图片，失败时只返回诊断行。诊断数量、字符串字节数、行列和列表长度均为四字节大端整数，严重性占一个字节。Java 层统一映射为公开结果或异常。文件路径与内容按索引对应，Rust 再次校验长度和路径。源码用标准 UTF-8 字节传递，避免混用 JNI Modified UTF-8。PDF 直接返回 byte[]。遍历数组时及时释放局部引用，避免在排版期间固定 Java 堆内存。
+### 模板和批量渲染
 
-### 编译流程
+Java 保存加载器和项目快照。原生引擎持有初始文件的 Bytes，render 只传请求增量，直接编译 CompileRequest 时禁用项目叠加。显式 reload 在 Java 侧替换单个模板的快照，重载后的请求随 JNI 调用传递新文件表。文档根据 World 资源访问记录列出实际依赖。
 
-1. 创建引擎时解析内置字体与用户字体，构建 FontBook。用户字体优先，默认不扫描系统字体。内置字体不保证覆盖中文，调用方提供有授权的中文字体。首次解析后跨请求复用。
-2. 每次调用创建独立 World，提供标准库、入口、文件、字体和日期。只从本次文件表读取资源，支持相对路径、include、import、图片和 JSON。按文件标识缓存 Source 和 Bytes，编译结束释放请求级缓存。日期使用调用开始时的 UTC 时间，按 Typst 请求的偏移换算。
-3. 调用 typst::compile::<PagedDocument>，保留警告。编译成功后调用 typst_pdf::pdf，合并导出诊断。World 仍有效时解析源码位置。
-4. 将结果复制回 Java。首版不暴露中间文档句柄。PNG、SVG 逐页导出，Java 层用 PageResult 接收。
+命中相同文件标识但文本变化时，复制上一份 Source 并调用 replace 增量解析。已有文档的语法树保持不变。每次绑定输入时，复制基础库并同步更新 sys 和 std.sys。内置字体用进程级惰性初始化，额外字体按原始字节比较，通过弱引用共享解析结果。
+
+TypstRenderer 使用固定线程数、ArrayBlockingQueue 和立即拒绝策略。按序批处理最多保留队列容量份待交付任务。外部引擎不随线程池关闭。JMH、持续运行测试和 JaCoCo 分别检验响应时间、重复排版和 Java 测试覆盖率。
+
+### 编译与导出
+
+1. 构建引擎时加载字体并构造 FontBook，默认不扫描系统字体。引擎按注册顺序执行资源加载器，保留虚拟文件快照。render 复制文件表，复用不可变字节。直接编译 CompileRequest 时使用请求独立的文件表。
+2. 每次排版创建 MemoryWorld。文件和 sys.inputs 属于当前请求。每个引擎用文件标识和完整源码匹配语法树，按最近使用顺序淘汰。源码在锁外解析，入缓存前再次检查重复项和清理代数，避免并发填充多个相同条目或清理后回填旧条目。
+3. typst::compile 生成 PagedDocument。文档持有 World，导出和查询无需重新排版，引擎关闭后已有文档仍能工作。引擎上的快捷导出方法自动关闭临时文档。调用方自行编译时用 try-with-resources 管理文档。
+4. Java 统计编译时长、编译和导出成功或失败的调用总数以及失败数。Rust 统计源码缓存状态。统计快照在并发下可有短暂偏差。源码字节预算不包含解析树开销、字体、文档和进程共享的 Typst 缓存。
 
 ## 并发、生命周期与边界
 
-- Rust 用非零递增 ID 映射 Arc<Engine>，不向 Java 暴露指针。查询时在锁内克隆 Arc，立即解锁。destroy 移除映射，已取得 Arc 的请求继续完成，之后查找失败视为已关闭。Java 用原子交换将句柄置零，PhantomReference 与引用队列只做遗漏关闭时的兜底。
+- Rust 用非零递增 ID 映射 Arc<Engine> 和 Arc<Document>，不向 Java 暴露指针。查询时在锁内克隆 Arc，立即解锁。destroy 移除映射，已取得 Arc 的请求继续完成，之后查找失败视为已关闭。Java 用原子交换将句柄置零，PhantomReference 与引用队列只做遗漏关闭时的兜底。
 - JNI 环境指针和局部引用只在调用线程使用。Rust 工作线程只访问 Rust 数据。JNI 入口捕获可展开的 panic，保留 JVM 已挂起异常。进程中止、内存耗尽或本地崩溃无法靠该机制隔离。
 - 服务端用有界执行器限制同时编译数，结合文档规模实测吞吐、峰值 RSS 和延迟。Java 超时或线程中断不保证停止原生编译。需要强制超时或执行不可信模板时，使用独立工作进程并限制 CPU、内存和时间。
-- 虚拟文件名统一用相对路径和正斜杠，拒绝盘符、反斜杠、空段、点段及 NUL。模板内引用按 Typst 虚拟路径解析，根目录限定在文件表。只允许显式注册的离线包，禁止回退到宿主文件系统或网络。首版不支持在线下载 @preview 包。
+- 虚拟文件名统一用相对路径和正斜杠，拒绝盘符、反斜杠、空段、点段及 NUL。模板内引用按 Typst 虚拟路径解析，根目录限定在文件表。仓库加载器仅在构建引擎时按固定版本和摘要读取本地缓存或访问显式仓库。模板执行期间无法触发额外下载。
 
 ## 分发与验收
 
-构建 typst-java API JAR 和按 classifier 区分的原生 JAR，两者使用相同版本。先验证 linux-x86_64（glibc，含 WSL Linux JVM）与 windows-x86_64，再扩展 macOS ARM64。按 JVM 的 os.name 和 os.arch 选择资源，无匹配库时报告所需依赖。
+构建 typst-java API JAR 和按 classifier 区分的原生 JAR，两者使用相同版本。CI 覆盖 Linux glibc x64 和 ARM64、Windows x64 及 macOS ARM64。按 JVM 的 os.name 和 os.arch 选择资源，无匹配库时报告所需依赖。
 
 加载器优先使用显式配置的绝对路径，否则从 JAR 提取动态库至进程私有目录，校验构建时记录的 SHA-256 后调用 System.load。首次调用检查 ABI 版本，版本不匹配立即失败。CI 分平台构建，在集成测试中从成品 JAR 加载并用 -Xcheck:jni 检查 JNI 调用。
 

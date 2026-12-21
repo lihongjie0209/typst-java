@@ -51,7 +51,7 @@ class ApiTest {
         assertThrows(UnsatisfiedLinkError.class, () -> NativeLoader.verify(file,"bad"));
         assertThrows(UnsatisfiedLinkError.class, () -> NativeLoader.verify(file,null));
         assertThrows(UnsatisfiedLinkError.class, () -> NativeLoader.resource("/not-present.so"));
-        assertThrows(UnsatisfiedLinkError.class, () -> NativeLoader.checkAbi(2));
+        assertThrows(UnsatisfiedLinkError.class, () -> NativeLoader.checkAbi(1));
     }
 
     @Test void malformedResponsesAreRejected() {

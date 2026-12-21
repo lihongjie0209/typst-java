@@ -35,7 +35,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
       - run: cargo fmt --check
-      - run: ./gradlew build generatePomFileForSdkPublication generateMetadataFileForSdkPublication -Prelease
+      - run: ./gradlew build stageExtensions jmhClasses generatePomFileForSdkPublication generateMetadataFileForSdkPublication -Prelease
       - if: runner.arch == 'X64'
         run: ./gradlew jacocoTestCoverageVerification -PtestJava=8 -Prelease
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -45,6 +45,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
           path: |
+            build/extensions/
             build/libs/
             build/reports/
             build/publications/sdk/

@@ -27,7 +27,7 @@ final class NativeLoader {
     }
 
     static void checkAbi(int actual) {
-        if (actual != 1) throw new UnsatisfiedLinkError("Expected Typst JNI ABI 1, got " + actual);
+        if (actual != 3) throw new UnsatisfiedLinkError("Expected Typst JNI ABI 3, got " + actual);
     }
 
     static InputStream resource(String name) {

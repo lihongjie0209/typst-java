@@ -6,17 +6,17 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** Java 8 fallback for abandoned engines. Explicit close releases the handle immediately. */
-final class EngineHandle extends PhantomReference<TypstEngine> {
-    private static final ReferenceQueue<TypstEngine> QUEUE = new ReferenceQueue<>();
-    private static final Set<EngineHandle> LIVE = ConcurrentHashMap.newKeySet();
+/** Java 8 fallback for abandoned engines and documents. Explicit close releases the handle immediately. */
+final class NativeHandle extends PhantomReference<Object> {
+    private static final ReferenceQueue<Object> QUEUE = new ReferenceQueue<>();
+    private static final Set<NativeHandle> LIVE = ConcurrentHashMap.newKeySet();
     private final AtomicLong id;
 
     static {
         Thread reaper = new Thread(() -> {
             while (true) {
                 try {
-                    ((EngineHandle) QUEUE.remove()).release();
+                    ((NativeHandle) QUEUE.remove()).release();
                 } catch (InterruptedException ignored) {
                     // This daemon has no caller waiting on cancellation.
                 }
@@ -27,15 +27,15 @@ final class EngineHandle extends PhantomReference<TypstEngine> {
         reaper.start();
     }
 
-    EngineHandle(TypstEngine owner, byte[][] fonts) {
+    NativeHandle(Object owner, long value) {
         super(owner, QUEUE);
-        id = new AtomicLong(NativeBridge.create(fonts));
+        id = new AtomicLong(value);
         LIVE.add(this);
     }
 
-    long getId() {
+    long getId(String type) {
         long value = id.get();
-        if (value == 0) throw new IllegalStateException("Engine closed");
+        if (value == 0) throw new IllegalStateException(type + " closed");
         return value;
     }
 

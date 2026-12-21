@@ -29,17 +29,16 @@ def require(condition, message):
         raise SystemExit(message)
 
 
-def prepare():
-    version = os.environ["VERSION"]
-    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "Expected x.y.z")
-    base = f"typst-java-{version}"
-    require(not ROOT.exists(), "Staging directory already exists")
-    dest = ROOT / "cn/lihongjie/typst-java" / version
+EXTENSIONS = ("typst-java-fonts-noto-sc", "typst-java-jackson", "typst-java-micrometer")
+
+
+def stage_java(primary, artifact, version):
+    base = f"{artifact}-{version}"
+    dest = ROOT / "cn/lihongjie" / artifact / version
     dest.mkdir(parents=True)
-    primary = Path("artifacts/typst-java-ubuntu-24.04")
     pom = primary / "publications/sdk/pom-default.xml"
     tree = ElementTree.parse(pom)
-    for name, expected in [("groupId", "cn.lihongjie"), ("artifactId", "typst-java"), ("version", version)]:
+    for name, expected in [("groupId", "cn.lihongjie"), ("artifactId", artifact), ("version", version)]:
         require(tree.findtext("{*}" + name) == expected, f"Unexpected {name}")
     require(tree.findtext("{*}licenses/{*}license/{*}name") == "MIT License", "Missing MIT license")
     for field in ("developers/{*}developer/{*}name", "scm/{*}url"):
@@ -49,7 +48,7 @@ def prepare():
     metadata = json.loads(module.read_text())
     component = metadata["component"]
     require((component["group"], component["module"], component["version"]) ==
-            ("cn.lihongjie", "typst-java", version), "Unexpected Gradle module coordinates")
+            ("cn.lihongjie", artifact, version), "Unexpected Gradle module coordinates")
     shutil.copyfile(module, dest / f"{base}.module")
     for suffix in ("", "-sources", "-javadoc"):
         name = f"{base}{suffix}.jar"
@@ -60,6 +59,24 @@ def prepare():
             require(name == Path(name).name, "Invalid module filename")
             require(hashlib.sha256((dest / name).read_bytes()).hexdigest() == file["sha256"],
                     f"Variant checksum mismatch for {name}")
+    if artifact == "typst-java-fonts-noto-sc":
+        with ZipFile(dest / f"{base}.jar") as archive:
+            require(archive.read("META-INF/licenses/NotoSansCJK-OFL.txt"), "Missing OFL")
+            digest = hashlib.sha256(archive.read("NotoSansCJKsc-Regular.otf")).hexdigest()
+            require(digest == "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b",
+                    "Unexpected Noto font")
+    return dest
+
+
+def prepare():
+    version = os.environ["VERSION"]
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "Expected x.y.z")
+    require(not ROOT.exists(), "Staging directory already exists")
+    primary = Path("artifacts/typst-java-ubuntu-24.04")
+    dest = stage_java(primary, "typst-java", version)
+    for extension in EXTENSIONS:
+        stage_java(primary / "extensions" / extension, extension, version)
+    base = f"typst-java-{version}"
     for runner, (classifier, library) in PLATFORMS.items():
         jar = Path(f"artifacts/typst-java-{runner}/libs/{base}-{classifier}.jar")
         path = f"native/{classifier}/{library}"
@@ -67,7 +84,7 @@ def prepare():
             digest = hashlib.sha256(archive.read(path)).hexdigest()
             require(digest == archive.read(path + ".sha256").decode().strip(), f"Invalid {jar}")
         shutil.copyfile(jar, dest / jar.name)
-    print(f"Checked {len(list(dest.iterdir()))} files for cn.lihongjie:typst-java:{version}")
+    print(f"Checked {len(artifacts())} files for cn.lihongjie:typst-java:{version}")
 
 
 FINGERPRINT = "D1DA65A89D72B65F80CB81114EF309596E5701D7"
@@ -75,7 +92,7 @@ FINGERPRINT = "D1DA65A89D72B65F80CB81114EF309596E5701D7"
 
 def artifacts():
     files = sorted(f for f in ROOT.rglob("*") if f.is_file())
-    require(len(files) == 9, "Expected exactly nine unsigned artifacts")
+    require(len(files) == 9 + 5 * len(EXTENSIONS), "Unexpected unsigned artifact count")
     return files
 
 

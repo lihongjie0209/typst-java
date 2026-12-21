@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "cn.lihongjie"
-version = "1.0.0"
+version = "1.7.0"
 repositories { mavenCentral() }
 java {
     toolchain.languageVersion.set(JavaLanguageVersion.of(21))
@@ -32,6 +32,7 @@ dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testImplementation("org.apache.pdfbox:pdfbox:3.0.8")
+    testImplementation("org.apache.commons:commons-compress:1.28.0")
 }
 
 val os = when {
@@ -165,4 +166,103 @@ tasks.withType<Test>().configureEach {
     javaLauncher.set(javaToolchains.launcherFor {
         languageVersion.set(JavaLanguageVersion.of(testJava))
     })
+}
+
+subprojects {
+    apply(plugin = "java-library")
+    apply(plugin = "maven-publish")
+    group = rootProject.group
+    version = rootProject.version
+    repositories { mavenCentral() }
+    java {
+        toolchain.languageVersion.set(JavaLanguageVersion.of(21))
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+        withSourcesJar()
+        withJavadocJar()
+    }
+    tasks.withType<JavaCompile>().configureEach {
+        options.release.set(8)
+        options.encoding = "UTF-8"
+        options.compilerArgs.add("-Xlint:-options")
+    }
+    tasks.withType<Jar>().configureEach {
+        from(rootProject.file("LICENSE")) { into("META-INF") }
+    }
+    tasks.javadoc {
+        options.encoding = "UTF-8"
+        (options as StandardJavadocDocletOptions).addBooleanOption("Xdoclint:all,-missing", true)
+    }
+    dependencies {
+        api(rootProject)
+        when (project.name) {
+            "typst-java-jackson" -> api("com.fasterxml.jackson.core:jackson-databind:2.21.7")
+            "typst-java-micrometer" -> api("io.micrometer:micrometer-core:1.15.12")
+        }
+    }
+    publishing {
+        publications.create<MavenPublication>("sdk") {
+            from(components["java"])
+            pom {
+                name.set(project.name)
+                description.set("Optional ${project.name} integration for typst-java")
+                url.set("https://github.com/lihongjie0209/typst-java")
+                licenses {
+                    license { name.set("MIT License"); url.set("https://opensource.org/license/mit") }
+                    if (project.name == "typst-java-fonts-noto-sc") {
+                        license { name.set("SIL Open Font License 1.1"); url.set("https://openfontlicense.org/") }
+                    }
+                }
+                developers { developer { id.set("lihongjie0209"); name.set("lihongjie0209") } }
+                scm {
+                    url.set("https://github.com/lihongjie0209/typst-java")
+                    connection.set("scm:git:https://github.com/lihongjie0209/typst-java.git")
+                }
+            }
+        }
+    }
+}
+
+val jmh by sourceSets.creating
+dependencies {
+    subprojects.forEach { testImplementation(it) }
+    testImplementation("com.h2database:h2:2.2.224")
+    add(jmh.implementationConfigurationName, sourceSets.main.get().output)
+    add(jmh.implementationConfigurationName, "org.openjdk.jmh:jmh-core:1.37")
+    add(jmh.annotationProcessorConfigurationName, "org.openjdk.jmh:jmh-generator-annprocess:1.37")
+}
+tasks.register<JavaExec>("jmh") {
+    dependsOn(nativeJar, jmh.classesTaskName)
+    classpath = jmh.runtimeClasspath + files(nativeJar)
+    mainClass.set("org.openjdk.jmh.Main")
+    args("-wi", "2", "-i", "3", "-w", "1s", "-r", "1s", "-f", "1", "-bm", "sample", "-tu", "ms")
+}
+tasks.register<JavaExec>("soak") {
+    dependsOn(tasks.testClasses, nativeJar, tasks.jar)
+    classpath = integrationTest.get().classpath
+    mainClass.set("io.typstjava.Soak")
+    args(providers.gradleProperty("iterations").orElse("10000").get(),
+         providers.gradleProperty("seconds").orElse("0").get())
+}
+
+// Keep the root CI artifact layout stable while collecting optional publications.
+tasks.register<Sync>("stageExtensions") {
+    into(layout.buildDirectory.dir("extensions"))
+    subprojects.forEach { extension ->
+        dependsOn(extension.tasks.named("assemble"),
+                extension.tasks.named("generatePomFileForSdkPublication"),
+                extension.tasks.named("generateMetadataFileForSdkPublication"))
+        from(extension.layout.buildDirectory) {
+            include("libs/${extension.name}-$version*.jar", "publications/sdk/*")
+            into(extension.name)
+        }
+    }
+}
+
+// Integration tests run the extension jars on the same JVM as the SDK.
+tasks.withType<JacocoReportBase>().configureEach {
+    subprojects.forEach { extension ->
+        additionalClassDirs.from(extension.sourceSets.main.get().output.classesDirs)
+        additionalSourceDirs.from(extension.sourceSets.main.get().allJava.srcDirs)
+    }
 }

@@ -11,12 +11,16 @@ public final class CompileRequest {
         String root() { return getKey(); }
         String path() { return getValue(); }
     }
-    private final byte[] entry;
+    private final byte[] entry, inputs;
     private final byte[][] packages, paths, contents;
 
-    private CompileRequest(Builder b) {
-        if (!b.files.containsKey(new Key("", b.entry)))
+    private final boolean project;
+
+    private CompileRequest(Builder b, boolean snapshot) {
+        project = b.base != null;
+        if (!snapshot && b.sourceBytes(b.entry) == null)
             throw new IllegalArgumentException("Missing entry " + b.entry);
+        inputs = InputEncoder.encode(b.inputs);
         entry = b.entry.getBytes(UTF_8);
         packages = new byte[b.files.size()][];
         paths = new byte[b.files.size()][];
@@ -30,8 +34,8 @@ public final class CompileRequest {
         }
     }
 
-    byte[][] compile(long handle, int format) {
-        return NativeBridge.compile(handle, format, entry, packages, paths, contents);
+    byte[][] compile(long handle) {
+        return NativeBridge.layout(handle, entry, packages, paths, contents, inputs, project);
     }
 
     public static Builder builder() { return new Builder(); }
@@ -40,7 +44,7 @@ public final class CompileRequest {
         return builder().source("main.typ", source).build();
     }
 
-    private static String validate(String path) {
+    static String validate(String path) {
         if (path.contains("\\") || path.contains(":") || path.indexOf(0) >= 0)
             throw new IllegalArgumentException("Invalid virtual path " + path);
         for (String segment : path.split("/", -1)) {
@@ -52,8 +56,50 @@ public final class CompileRequest {
 
     public static final class Builder {
         private final Map<Key, byte[]> files = new LinkedHashMap<>();
+        private final Map<String,Object> inputs = new LinkedHashMap<>();
+        private Builder base;
         private String entry = "main.typ";
         private Builder() {}
+
+        /** Bind data to sys.inputs. Objects are snapshotted at build time. */
+        public Builder data(String key, Object value) {
+            if (key.isEmpty() || inputs.containsKey(key)) throw new IllegalArgumentException("Invalid or duplicate input " + key);
+            inputs.put(key, value);
+            return this;
+        }
+
+        byte[] sourceBytes(String path) {
+            Key key = new Key("", path);
+            return files.containsKey(key) ? files.get(key) : base == null ? null : base.files.get(key);
+        }
+
+        Builder request(String name) {
+            Builder b = builder().entry(name);
+            b.base = this;
+            b.inputs.putAll(inputs);
+            return b;
+        }
+
+        long createEngine(byte[][] fonts, byte[][] aliases, int limit, byte[][] defaults) {
+            CompileRequest snapshot = new CompileRequest(this, true);
+            return NativeBridge.create(fonts, aliases, limit, defaults,
+                    snapshot.packages, snapshot.paths, snapshot.contents);
+        }
+
+        void validateInputs(Map<String, Class<?>> schema) {
+            schema.forEach((key, type) -> {
+                if (!type.isInstance(inputs.get(key)))
+                    throw new IllegalArgumentException("Expected input " + key + " of type " + type.getName());
+            });
+        }
+
+        Builder copy() {
+            Builder copy = new Builder();
+            copy.files.putAll(files);
+            copy.inputs.putAll(inputs);
+            copy.entry = entry;
+            return copy;
+        }
 
         public Builder entry(String path) {
             entry = validate(path);
@@ -75,11 +121,12 @@ public final class CompileRequest {
         }
 
         private Builder put(String root, String path, byte[] data) {
-            if (files.putIfAbsent(new Key(root, validate(path)), data) != null)
+            Key key = new Key(root, validate(path));
+            if ((base != null && base.files.containsKey(key)) || files.putIfAbsent(key, data) != null)
                 throw new IllegalArgumentException("Duplicate file " + root + "/" + path);
             return this;
         }
 
-        public CompileRequest build() { return new CompileRequest(this); }
+        public CompileRequest build() { return new CompileRequest(this, false); }
     }
 }

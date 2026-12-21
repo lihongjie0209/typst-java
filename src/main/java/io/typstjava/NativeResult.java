@@ -5,6 +5,12 @@ import java.util.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 final class NativeResult {
+    static RuntimeException translate(RuntimeException e) {
+        if (e instanceof IllegalArgumentException || e instanceof IllegalStateException ||
+            e instanceof TypstCompileException || e instanceof TypstNativeException) return e;
+        return new TypstNativeException("Native compiler failed", e);
+    }
+
     private static String string(DataInputStream in) throws IOException {
         int length = in.readInt();
         if (length < 0 || length > in.available()) throw new EOFException();

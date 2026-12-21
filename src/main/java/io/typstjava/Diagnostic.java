@@ -34,6 +34,17 @@ public final class Diagnostic {
     public List<String> hints() { return hints; }
     public List<String> trace() { return trace; }
 
+    /** Format this diagnostic with the corresponding source line and a caret. */
+    public String format(String source) {
+        String[] lines = source.split("\\R", -1);
+        if (line < 1 || line > lines.length) return toString();
+        String text = lines[line - 1];
+        StringBuilder result = new StringBuilder(toString()).append('\n').append(text).append('\n');
+        for (int i = 0; i < column - 1 && i < text.length(); i++)
+            result.append(text.charAt(i) == '\t' ? '\t' : ' ');
+        return result.append('^').toString();
+    }
+
     @Override public String toString() {
         String location = file.isEmpty() ? "" : " " + file;
         if (line > 0) location += ":" + line + ":" + column;

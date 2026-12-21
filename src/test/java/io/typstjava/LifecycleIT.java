@@ -67,20 +67,20 @@ class LifecycleIT {
     @Test void nativeBoundaryChecks() {
         byte[][] empty = {};
         byte[] name = "main.typ".getBytes(UTF_8);
-        long id = NativeBridge.create(empty);
+        long id = NativeBridge.create(empty, empty, 0, empty, empty, empty, empty);
         try {
             assertThrows(IllegalArgumentException.class, () ->
-                    NativeBridge.compile(id, 3, name, empty, empty, empty));
+                    NativeBridge.create(empty, empty, -1, empty, empty, empty, empty));
             assertThrows(IllegalArgumentException.class, () ->
-                    NativeBridge.compile(id, 0, name, empty, new byte[][]{name}, empty));
+                    NativeBridge.layout(id, name, empty, new byte[][]{name}, empty, new byte[0], false));
             assertThrows(IllegalArgumentException.class, () ->
-                    NativeBridge.compile(id, 0, new byte[]{-1}, empty, empty, empty));
+                    NativeBridge.layout(id, new byte[]{-1}, empty, empty, empty, new byte[0], false));
             assertThrows(IllegalArgumentException.class, () ->
-                    NativeBridge.compile(id, 0, name, empty, empty, empty));
+                    NativeBridge.layout(id, name, empty, empty, empty, new byte[0], false));
         } finally {
             NativeBridge.destroy(id);
         }
         assertThrows(IllegalStateException.class, () ->
-                NativeBridge.compile(id, 0, name, empty, empty, empty));
+                NativeBridge.layout(id, name, empty, empty, empty, new byte[0], false));
     }
 }
